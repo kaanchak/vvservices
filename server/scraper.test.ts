@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
-
-// Test the internal helpers by importing the scraper module
-// We test the regex/extraction logic without making real HTTP calls.
-
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as dns from "dns";
 import { scrapeProductUrl } from "./scraper";
+
+// The HTML fixtures should work offline. Keep real lookups for the security tests.
+beforeAll(() => {
+  const lookup = dns.promises.lookup;
+  vi.spyOn(dns.promises, "lookup").mockImplementation(async host =>
+    host === "example.com" ? { address: "192.0.2.1", family: 4 } : lookup(host)
+  );
+});
+afterAll(() => { vi.restoreAllMocks(); });
 
 // ─── mock HTML fixtures ──────────────────────────────────────────────────────
 
@@ -151,6 +157,13 @@ describe("scrapeProductUrl", () => {
     expect(result.goldWeight).toBeTruthy();
     // Metal type regex
     expect(result.metalType).toBeTruthy();
+  });
+
+  it("does not infer INR from a bare price", async () => {
+    global.fetch = makeMockFetch("<html><body>Price: 1200</body></html>") as typeof fetch;
+    const result = await scrapeProductUrl("https://example.com/price");
+    expect(result.price).toBe("1200");
+    expect(result.currency).toBeUndefined();
   });
 
   it("returns sourceUrl even when page has no product details", async () => {
