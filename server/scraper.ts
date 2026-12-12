@@ -1,5 +1,5 @@
 /**
- * URL scraper — no AI/LLM used.
+ * URL scraper — deterministic extraction before optional buyer estimation.
  * Extraction priority order per field:
  *   image      : og:image → twitter:image → first <img> with large dimensions
  *   title      : og:title → twitter:title → <title> → h1
@@ -17,11 +17,13 @@
  *     so the caller can show a graceful "manual entry" fallback to the user
  */
 
+import type { ProductEstimate } from "../shared/productEstimate";
 import * as cheerio from "cheerio";
 import * as dns from "dns";
 import { storagePut } from "./storage";
 
 export interface ScrapedProduct {
+  estimate?: ProductEstimate;
   imageUrl?: string;
   /** All product images found (up to 5, deduped). First entry mirrors imageUrl. */
   imageUrls?: string[];
@@ -234,12 +236,11 @@ function extractFromText(text: string): Partial<ScrapedProduct> {
         result.currency = "AED";
       }
     }
-    // Plain price fallback (assume INR for Indian sites)
+    // Plain price fallback — a number by itself does not identify the currency.
     if (!result.price) {
       const plainMatch = text.match(/price[:\s]+([0-9,]+(?:\.[0-9]+)?)/i);
       if (plainMatch) {
         result.price = plainMatch[1]!.trim();
-        result.currency = result.currency ?? "INR";
       }
     }
   }

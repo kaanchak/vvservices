@@ -27,6 +27,25 @@ npm run dev          # http://localhost:3000
 
 Build for production with `npm run build` and start with `npm start`.
 
+## Product URL estimates
+
+A signed-in buyer can open **My Requests → New request → Paste URL**. The server extracts the retailer's details locally, then asks OpenAI for an indicative INR range. Buyers see the reference amount and the range separately. A quick submission runs the same estimator in the background. The estimate is saved with the existing request metadata. No schema migration is needed. Budgets, quote calculations, credits and payments are unchanged.
+
+### Enable on the application server
+
+1. Create a project key with API billing enabled at [OpenAI Platform](https://platform.openai.com/api-keys). Set an appropriate project budget and monitor usage.
+2. Save the key as `OPENAI_API_KEY` in the **backend host's secret settings** or a local untracked `.env`. Never put the key in GitHub source, the browser, a chat, or a `VITE_` variable. Keep `JWT_SECRET` set to a private random value.
+3. Build and restart the app with the updated environment. The default model is `gpt-5.4-mini`. Optional `OPENAI_ESTIMATE_MODEL` overrides it with a model supporting the Responses API, strict JSON schemas and reasoning effort `none`.
+4. Test with a public jewellery page containing an explicit INR price. Confirm the displayed listing amount, estimate, editable budget and saved request. Removing the key and restarting disables AI estimates while retaining ordinary URL extraction.
+
+### What the estimate means
+
+- A recognized listing price anchors the range. Foreign prices require a cached exchange rate. Otherwise the estimator can use explicit gold purity and net weight, the cached 24K rate, and diamond carats when relevant. Rate snapshots must be under 48 hours old. The illustrative ₹50,000/ct diamond assumption matches the quote forms and is shown whenever used. It does not grade diamonds.
+- The model receives selected product text, specifications and the INR reference. The application omits the URL field, images, account, notes and budget. It calls OpenAI directly with `store: false`. Existing image storage and other Manus integrations remain separate.
+- Missing evidence, a blocked page, a refusal, failed validation, timeout or exhausted limit leaves manual requests available. This is a budgeting aid. A jeweller must verify the materials and final price.
+- Each server process permits 10 distinct AI calls per buyer and 100 total per rolling minute. Overlapping requests for the same buyer, link and reference reuse the result for one minute. Multiple replicas have separate limits.
+- Tests in `server/productEstimate.test.ts` mock the provider and need no API credentials.
+
 ## Exporting to GitHub
 
 The project is a self-contained repository. Export it from the Manus Management UI (Settings → GitHub) or push manually: `git remote add origin <your-repo-url> && git push -u origin main`. The `.gitignore` already excludes `node_modules`, build output, and `.env` files. After cloning on any machine, the standard flow applies: `npm install`, create a `.env` with `DATABASE_URL` and `JWT_SECRET`, `npm run db:push`, `node seed-demo.mjs`, then `npm run dev`. No proprietary services are required — point `DATABASE_URL` at any MySQL instance (or SQLite, see below).

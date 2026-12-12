@@ -21,6 +21,7 @@ import {
   emitThreadStatusChange,
   emitRequestUpdated,
 } from "./realtime";
+import { scrapeForBuyer } from "./productEstimate";
 import { scrapeProductUrl, reHostImageForRequest } from "./scraper";
 import { storagePut } from "./storage";
 import { getLatestGoldPrice, fetchAndStoreGoldPrice, getGoldPriceHistory } from "./goldPrice";
@@ -304,8 +305,11 @@ export const appRouter = router({
   scraper: router({
     scrapeUrl: publicProcedure
       .input(z.object({ url: z.string().url().max(2000) }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
         try {
+          if (ctx.account?.role === "buyer") {
+            return await scrapeForBuyer(input.url, ctx.account.accountId);
+          }
           return await scrapeProductUrl(input.url);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Failed to scrape URL";
@@ -464,18 +468,22 @@ export const appRouter = router({
         // request row with the extracted images + details once done.
         if (needsBackgroundScrape && imageUrl) {
           const pageUrl = imageUrl;
-          scrapeProductUrl(pageUrl)
+          scrapeForBuyer(pageUrl, ctx.account.accountId)
             .then(async scraped => {
               if (scraped.blocked) {
                 console.warn("[requests.create] Background scrape blocked:", scraped.blockedReason);
                 return;
               }
               const urls = scraped.imageUrls ?? (scraped.imageUrl ? [scraped.imageUrl] : []);
-              if (urls.length === 0 && !scraped.title) return;
+              if (urls.length === 0 && !scraped.title && !scraped.estimate) return;
               // Currency conversion for background-scraped price
               let bgOriginalPrice: string | undefined;
               let bgOriginalCurrency: string | undefined;
-              let scrapedForStorage = { ...scraped, imageBase64: undefined, imageMimeType: undefined };
+              // Gallery fields are stored separately. Avoid truncating the estimate with long image URLs.
+              let scrapedForStorage = {
+                ...scraped, imageBase64: undefined, imageMimeType: undefined,
+                imageUrl: undefined, imageUrls: undefined,
+              };
               if (scraped.price && scraped.currency && scraped.currency !== "INR") {
                 bgOriginalPrice = scraped.price;
                 bgOriginalCurrency = scraped.currency;

@@ -1,3 +1,4 @@
+import type { ProductEstimate } from "@shared/productEstimate";
 import AppShell from "@/components/AppShell";
 import { StatusBadge, formatINR } from "@/components/Brand";
 import { Badge } from "@/components/ui/badge";
@@ -43,6 +44,7 @@ export const buyerNav = [
 // ─── types ──────────────────────────────────────────────────────────────────
 
 interface ScrapedProduct {
+  estimate?: ProductEstimate;
   imageUrl?: string;
   /** all extracted product images (re-hosted), up to 5 */
   imageUrls?: string[];
@@ -66,6 +68,23 @@ interface ScrapedProduct {
 }
 
 // ─── ScrapedPreview panel ────────────────────────────────────────────────────
+
+function EstimateSummary({ estimate }: { estimate: ProductEstimate }) {
+  return (
+    <div className="mt-3 space-y-1 border-t border-[#D4AF37]/25 pt-3 text-xs text-neutral-600">
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span className="flex items-center gap-1"><Sparkles className="h-3.5 w-3.5" /> OpenAI estimate</span>
+        <strong className="text-sm text-neutral-900">{formatINR(estimate.lowInr)} – {formatINR(estimate.highInr)}</strong>
+      </div>
+      <p>
+        {estimate.basis === "listing" ? "Based on the listing price of " : "Based on materials worth about "}
+        {formatINR(estimate.referenceInr)}
+        {estimate.diamondRateInr ? ` (assuming ${formatINR(estimate.diamondRateInr)}/ct for diamonds)` : ""}.
+        {" "}Jewellers’ quotes may vary.
+      </p>
+    </div>
+  );
+}
 
 function ScrapedPreview({
   data,
@@ -113,6 +132,16 @@ function ScrapedPreview({
           </p>
         </div>
       </div>
+      <div aria-live="polite">
+        {data.estimate ? (
+          <EstimateSummary estimate={data.estimate} />
+        ) : (
+          <div className="mt-2 text-xs text-neutral-600">
+            {data.price && <p>Page price · {data.currency} {data.price}</p>}
+            <p>AI estimate unavailable. You can still request quotes.</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -129,27 +158,21 @@ function NewRequestDialog() {
   >([]);
   const [approximateBudget, setApproximateBudget] = useState("");
   const [specifications, setSpecifications] = useState("");
-  const [scraped, setScraped] = useState<ScrapedProduct | null>(null);
-  const [scrapeError, setScrapeError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const scrapeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrapeUrl = trpc.scraper.scrapeUrl.useMutation();
+  // Reset detaches the observer from an older URL, even if its request is still in flight.
+  const preview = imageMode === "url" && scrapeUrl.data?.sourceUrl === imageUrl.trim()
+    ? scrapeUrl.data : undefined;
+  const scraped = preview?.blocked ? undefined : preview;
+  const scrapeError = preview?.blocked
+    ? preview.blockedReason ?? "This site does not allow automatic extraction."
+    : scrapeUrl.error?.message;
 
-  const scrapeUrl = trpc.scraper.scrapeUrl.useMutation({
-    onSuccess: data => {
-      if (data.blocked) {
-        // Site blocked scraper — show graceful fallback, don't store as scraped
-        setScrapeError(data.blockedReason ?? "Auto-extraction wasn't possible for this site. You can still submit your request manually.");
-        setScraped(null);
-      } else {
-        setScraped(data as ScrapedProduct);
-        setScrapeError(null);
-      }
-    },
-    onError: e => {
-      setScrapeError(e.message);
-      setScraped(null);
-    },
-  });
+  function clearPreview() {
+    if (scrapeTimerRef.current) clearTimeout(scrapeTimerRef.current);
+    scrapeUrl.reset();
+  }
 
   const create = trpc.requests.create.useMutation({
     onSuccess: () => {
@@ -166,9 +189,7 @@ function NewRequestDialog() {
     setUploadedImages([]);
     setApproximateBudget("");
     setSpecifications("");
-    setScraped(null);
-    setScrapeError(null);
-    if (scrapeTimerRef.current) clearTimeout(scrapeTimerRef.current);
+    clearPreview();
   }
 
   const handleFiles = (files: FileList | null) => {
@@ -201,9 +222,7 @@ function NewRequestDialog() {
   // Debounced scrape on URL input change
   const handleUrlChange = (val: string) => {
     setImageUrl(val);
-    setScraped(null);
-    setScrapeError(null);
-    if (scrapeTimerRef.current) clearTimeout(scrapeTimerRef.current);
+    clearPreview();
     const trimmed = val.trim();
     if (!trimmed) return;
     // Only trigger if it looks like a full URL (has scheme + host)
@@ -222,20 +241,19 @@ function NewRequestDialog() {
     e.preventDefault();
     const hasUploadedImages = uploadedImages.length > 0;
     const hasUrl = imageUrl.trim().length > 0;
-    if (!hasUploadedImages && !hasUrl) {
+    if (imageMode === "upload" ? !hasUploadedImages : !hasUrl) {
       return toast.error("Add a product URL or at least one reference photo");
     }
     const budget = Number(approximateBudget.replace(/[^\d]/g, ""));
     if (!budget || budget < 1) {
       return toast.error("Add an approximate budget in rupees");
     }
-    // Use scraped image if available and no upload.
-    // If the server returned imageBase64 (storagePut failed server-side), use that
-    // as the upload so the existing working imageBase64 → storagePut path handles it.
-    const scrapedHasBase64 = imageMode === "url" && !!scraped?.imageBase64;
+    // A failed storage upload can return both preview bytes and the original URL.
+    // Prefer that URL so saving an estimate does not require a second successful upload.
+    const scrapedHasBase64 = imageMode === "url" && !scraped?.imageUrl && !!scraped?.imageBase64;
     const finalImageUrl =
       imageMode === "url" && imageUrl && !scrapedHasBase64
-        ? (scraped?.imageUrl ?? imageUrl)
+        ? (scraped?.imageUrl ?? imageUrl.trim())
         : undefined;
 
     create.mutate({
@@ -257,7 +275,11 @@ function NewRequestDialog() {
       budgetMin: budget,
       budgetMax: budget,
       notes: specifications.trim() || undefined,
-      scrapedDetails: scraped ? JSON.stringify(scraped) : undefined,
+      // Images travel in their own fields. Keep the saved estimate within the metadata limit.
+      scrapedDetails: scraped ? JSON.stringify({
+        ...scraped, imageBase64: undefined, imageMimeType: undefined,
+        imageUrl: undefined, imageUrls: undefined,
+      }) : undefined,
     });
   };
 
@@ -288,7 +310,7 @@ function NewRequestDialog() {
                 type="button"
                 size="sm"
                 variant={imageMode === "upload" ? "default" : "outline"}
-                onClick={() => { setImageMode("upload"); setScraped(null); setScrapeError(null); }}
+                onClick={() => { setImageMode("upload"); clearPreview(); }}
               >
                 <Upload className="h-3.5 w-3.5" /> Add photos
               </Button>
@@ -296,7 +318,7 @@ function NewRequestDialog() {
                 type="button"
                 size="sm"
                 variant={imageMode === "url" ? "default" : "outline"}
-                onClick={() => setImageMode("url")}
+                onClick={() => { if (imageMode !== "url") { setImageMode("url"); handleUrlChange(imageUrl); } }}
               >
                 <Link2 className="h-3.5 w-3.5" /> Paste URL
               </Button>
@@ -365,11 +387,14 @@ function NewRequestDialog() {
                   )}
                 </div>
 
+                <p className="text-xs text-neutral-500">
+                  Use a public product link. Product details may be sent to OpenAI for a price estimate.
+                </p>
                 {/* Scraping status */}
                 {scrapeUrl.isPending && (
                   <p className="flex items-center gap-2 text-xs text-neutral-500">
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    Extracting product details from page…
+                    Reading the product page and checking for an estimate…
                   </p>
                 )}
 
@@ -387,7 +412,7 @@ function NewRequestDialog() {
                 {scraped && (
                   <ScrapedPreview
                     data={scraped}
-                    onClear={() => { setScraped(null); setScrapeError(null); }}
+                    onClear={() => handleUrlChange("")}
                   />
                 )}
               </div>
@@ -551,6 +576,7 @@ export default function BuyerDashboard() {
                     <h3 className="line-clamp-1 font-semibold">{r.title}</h3>
                     <StatusBadge status={r.status} />
                   </div>
+                  {scraped?.estimate && <EstimateSummary estimate={scraped.estimate} />}
                   {/* Scraped highlights */}
                   {scraped && (scraped.metalType || scraped.goldWeight || scraped.diamondWeight || scraped.stoneType) && (
                     <div className="mt-2 flex flex-wrap gap-1">
